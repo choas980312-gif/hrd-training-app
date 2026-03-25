@@ -1,0 +1,207 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// ─── 사용자 (운영자/관리자/일반사용자) ──────────────────────────────
+// role: admin | hrd_manager | general
+// 소속부서가 "인재육성팀"이면 hrd_manager 기본 부여
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  passwordHash String
+  name         String
+  department   String?  // 소속부서
+  role         String   @default("general") // admin | hrd_manager | general
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  trainings Training[]
+  notes     TrainingNote[]
+}
+
+// ─── 교육 ─────────────────────────────────────────────────────────────
+model Training {
+  id               String   @id @default(cuid())
+  title            String
+  description      String?
+  startDate        DateTime
+  endDate          DateTime
+  location         String?
+  instructorName   String?
+  trainingType     String   @default("offline") // offline | online | blended
+  status           String   @default("scheduled") // scheduled | ongoing | completed | cancelled
+  maxAttendees     Int?
+  surveyStatus     String   @default("hidden") // hidden | open | closed
+  surveyToken      String   @unique @default(cuid())
+  operatorId       String?
+  operator         User?    @relation(fields: [operatorId], references: [id])
+  surveyTemplateId String?
+  surveyTemplate   SurveyTemplate? @relation(fields: [surveyTemplateId], references: [id])
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  enrollments TrainingEnrollment[]
+  notes       TrainingNote[]
+  aiSummaries AiSummary[]
+
+  @@index([status])
+  @@index([startDate])
+}
+
+// ─── 교육생 (사번 기준 식별) ──────────────────────────────────────────
+// employeeId(사번) = 유일 식별자. 동명이인 허용.
+model Learner {
+  id          String   @id @default(cuid())
+  employeeId  String   @unique  // 사번 (사원번호)
+  name        String
+  division    String?  // 부문 (상세부문) - 예: 인사총무부문, 마케팅&디지털혁신부문
+  department  String?  // 부서/조직명 - 예: 총무팀, DX전략팀
+  position    String?  // 직급 - 예: 대리, 과장, 차장
+  phone       String?  // 핸드폰번호
+  email       String?
+  notes       String?  // 비고
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  enrollments TrainingEnrollment[]
+
+  @@index([employeeId])
+  @@index([department])
+  @@index([division])
+}
+
+// ─── 교육 수강 등록 ───────────────────────────────────────────────────
+model TrainingEnrollment {
+  id         String   @id @default(cuid())
+  trainingId String
+  learnerId  String
+  training   Training @relation(fields: [trainingId], references: [id], onDelete: Cascade)
+  learner    Learner  @relation(fields: [learnerId], references: [id], onDelete: Cascade)
+  enrolledAt DateTime @default(now())
+
+  attendanceRecord AttendanceRecord?
+  surveyResponse   SurveyResponse?
+
+  @@unique([trainingId, learnerId])
+  @@index([trainingId])
+  @@index([learnerId])
+}
+
+// ─── 출석 기록 ────────────────────────────────────────────────────────
+model AttendanceRecord {
+  id           String             @id @default(cuid())
+  enrollmentId String             @unique
+  enrollment   TrainingEnrollment @relation(fields: [enrollmentId], references: [id], onDelete: Cascade)
+  status       String             @default("absent") // present | absent | late
+  checkedAt    DateTime?
+  note         String?
+  createdAt    DateTime           @default(now())
+  updatedAt    DateTime           @updatedAt
+}
+
+// ─── 설문 응답 (기존 고정 필드 유지 + 동적 문항 확장) ─────────────────
+model SurveyResponse {
+  id           String             @id @default(cuid())
+  enrollmentId String             @unique
+  enrollment   TrainingEnrollment @relation(fields: [enrollmentId], references: [id], onDelete: Cascade)
+
+  // 기존 고정 필드 (하위 호환성)
+  scoreOverall       Int?
+  scoreContent       Int?
+  scoreInstructor    Int?
+  scoreApplicability Int?
+  scoreRecommend     Int?
+  textGood           String?
+  textImprove        String?
+  textExtra          String?
+
+  submittedAt DateTime @default(now())
+  createdAt   DateTime @default(now())
+
+  // 동적 문항 응답 (신규)
+  answers SurveyResponseAnswer[]
+
+  @@index([enrollmentId])
+}
+
+// ─── 설문 템플릿 ──────────────────────────────────────────────────────
+model SurveyTemplate {
+  id          String   @id @default(cuid())
+  name        String
+  description String?
+  isDefault   Boolean  @default(false)
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  questions SurveyQuestion[]
+  trainings Training[]
+}
+
+// ─── 설문 문항 ────────────────────────────────────────────────────────
+model SurveyQuestion {
+  id           String         @id @default(cuid())
+  templateId   String
+  template     SurveyTemplate @relation(fields: [templateId], references: [id], onDelete: Cascade)
+  orderIndex   Int
+  questionText String
+  questionType String         @default("rating_5") // rating_5 | text_short | text_long
+  isRequired   Boolean        @default(true)
+  createdAt    DateTime       @default(now())
+  updatedAt    DateTime       @updatedAt
+
+  answers SurveyResponseAnswer[]
+
+  @@index([templateId])
+}
+
+// ─── 동적 설문 응답 항목 ──────────────────────────────────────────────
+model SurveyResponseAnswer {
+  id         String         @id @default(cuid())
+  responseId String
+  response   SurveyResponse @relation(fields: [responseId], references: [id], onDelete: Cascade)
+  questionId String
+  question   SurveyQuestion @relation(fields: [questionId], references: [id])
+  scoreValue Int?
+  textValue  String?
+  createdAt  DateTime       @default(now())
+
+  @@unique([responseId, questionId])
+  @@index([responseId])
+}
+
+// ─── AI 요약 ──────────────────────────────────────────────────────────
+model AiSummary {
+  id             String   @id @default(cuid())
+  trainingId     String
+  training       Training @relation(fields: [trainingId], references: [id], onDelete: Cascade)
+  overallSummary String?
+  strengths      String?
+  improvements   String?
+  keywords       String?
+  suggestions    String?
+  rawPrompt      String?
+  model          String   @default("mock")
+  generatedAt    DateTime @default(now())
+
+  @@index([trainingId])
+}
+
+// ─── 운영 메모 ────────────────────────────────────────────────────────
+model TrainingNote {
+  id         String   @id @default(cuid())
+  trainingId String
+  training   Training @relation(fields: [trainingId], references: [id], onDelete: Cascade)
+  authorId   String?
+  author     User?    @relation(fields: [authorId], references: [id])
+  content    String
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([trainingId])
+}
